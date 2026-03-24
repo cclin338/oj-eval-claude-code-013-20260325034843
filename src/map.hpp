@@ -7,6 +7,7 @@
 // only for std::less<T>
 #include <functional>
 #include <cstddef>
+#include <type_traits>
 #include "utility.hpp"
 #include "exceptions.hpp"
 
@@ -29,17 +30,36 @@ template<
     enum Color { RED, BLACK };
 
     struct Node {
-        value_type data;
+        // Use aligned storage for data to avoid requiring default constructor for nil node
+        typename std::aligned_storage<sizeof(value_type), alignof(value_type)>::type data_buffer;
         Color color;
         Node *left, *right, *parent;
 
         Node(const value_type &val, Color c = RED, Node *l = nullptr, Node *r = nullptr, Node *p = nullptr)
-            : data(val), color(c), left(l), right(r), parent(p) {}
+            : color(c), left(l), right(r), parent(p) {
+            // Use placement new to construct data in buffer
+            new (&data_buffer) value_type(val);
+        }
 
         // Special constructor for nil node - doesn't initialize data
         Node(Color c, Node *l, Node *r, Node *p)
             : color(c), left(l), right(r), parent(p) {
             // Don't initialize data for nil node
+        }
+
+        ~Node() {
+            // Only destroy data if this is not nil node (nil node's data is not initialized)
+            if (left != this) {  // For nil node, left points to itself
+                reinterpret_cast<value_type*>(&data_buffer)->~value_type();
+            }
+        }
+
+        value_type &data() {
+            return *reinterpret_cast<value_type*>(&data_buffer);
+        }
+
+        const value_type &data() const {
+            return *reinterpret_cast<const value_type*>(&data_buffer);
         }
     };
 
@@ -269,9 +289,9 @@ template<
     Node *findNode(const Key &key) const {
         Node *current = root;
         while (current != nil) {
-            if (comp(key, current->data.first)) {
+            if (comp(key, current->data().first)) {
                 current = current->left;
-            } else if (comp(current->data.first, key)) {
+            } else if (comp(current->data().first, key)) {
                 current = current->right;
             } else {
                 return current;
@@ -289,7 +309,7 @@ template<
 
     Node *copyHelper(Node *node, Node *parent, Node *other_nil) {
         if (node == nullptr || node == other_nil) return nil;
-        Node *newNode = new Node(node->data, node->color, nil, nil, parent);
+        Node *newNode = new Node(node->data(), node->color, nil, nil, parent);
         newNode->left = copyHelper(node->left, newNode, other_nil);
         newNode->right = copyHelper(node->right, newNode, other_nil);
         return newNode;
@@ -368,7 +388,7 @@ template<
            if (current == container->nil || current == nullptr) {
                throw invalid_iterator();
            }
-           return current->data;
+           return current->data();
        }
 
        bool operator==(const iterator &rhs) const {
@@ -399,7 +419,7 @@ template<
            if (current == container->nil || current == nullptr) {
                throw invalid_iterator();
            }
-           return &(current->data);
+           return &(current->data());
        }
 
        friend class map;
@@ -432,14 +452,14 @@ template<
            if (current == container->nil || current == nullptr) {
                throw invalid_iterator();
            }
-           return current->data;
+           return current->data();
        }
 
        const value_type *operator->() const noexcept {
            if (current == container->nil || current == nullptr) {
                throw invalid_iterator();
            }
-           return &(current->data);
+           return &(current->data());
        }
 
        const_iterator &operator++() {
@@ -498,14 +518,15 @@ template<
   * TODO two constructors
     */
    map() : map_size(0), comp() {
-       // Create nil node with default constructed value_type
-       nil = new Node(value_type(Key(), T()), BLACK);
+       // Create nil node without initializing data
+       nil = new Node(BLACK, nullptr, nullptr, nullptr);
        nil->left = nil->right = nil->parent = nil;
        root = nil;
    }
 
    map(const map &other) : map_size(0), comp(other.comp) {
-       nil = new Node(value_type(Key(), T()), BLACK);
+       // Create nil node without initializing data
+       nil = new Node(BLACK, nullptr, nullptr, nullptr);
        nil->left = nil->right = nil->parent = nil;
        root = nil;
        if (other.root != other.nil) {
@@ -548,7 +569,7 @@ template<
        if (node == nil) {
            throw index_out_of_bound();
        }
-       return node->data.second;
+       return node->data().second;
    }
 
    const T &at(const Key &key) const {
@@ -556,7 +577,7 @@ template<
        if (node == nil) {
            throw index_out_of_bound();
        }
-       return node->data.second;
+       return node->data().second;
    }
 
    /**
@@ -568,13 +589,13 @@ template<
    T &operator[](const Key &key) {
        Node *node = findNode(key);
        if (node != nil) {
-           return node->data.second;
+           return node->data().second;
        }
        // Insert new element with default constructed value
        T default_value = T();
        value_type new_pair(key, default_value);
        auto result = insert(new_pair);
-       return result.first.current->data.second;
+       return result.first.current->data().second;
    }
 
    /**
@@ -645,9 +666,9 @@ template<
 
        while (x != nil) {
            y = x;
-           if (comp(value.first, x->data.first)) {
+           if (comp(value.first, x->data().first)) {
                x = x->left;
-           } else if (comp(x->data.first, value.first)) {
+           } else if (comp(x->data().first, value.first)) {
                x = x->right;
            } else {
                // Key already exists
@@ -658,7 +679,7 @@ template<
        Node *z = new Node(value, RED, nil, nil, y);
        if (y == nil) {
            root = z;
-       } else if (comp(value.first, y->data.first)) {
+       } else if (comp(value.first, y->data().first)) {
            y->left = z;
        } else {
            y->right = z;
